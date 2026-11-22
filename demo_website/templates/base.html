@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% block title %}Demo Shop{% endblock %} — CyberSec IR integration demo</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <div class="page">
+    <header class="site-header">
+      <a class="brand" href="{{ url_for('index') }}">🔐 Demo Shop</a>
+      <nav class="nav">
+        {% if session.get('user_id') %}
+          <span class="nav__user">Signed in as <strong>{{ session['username'] }}</strong></span>
+          <form method="post" action="{{ url_for('logout') }}" class="inline-form">
+            <button class="btn btn--ghost" type="submit">Sign out</button>
+          </form>
+        {% else %}
+          <a class="btn btn--ghost" href="{{ url_for('login') }}">Sign in</a>
+          <a class="btn btn--primary" href="{{ url_for('register') }}">Register</a>
+        {% endif %}
+      </nav>
+    </header>
+
+    <div class="monitor-banner {% if not monitor_enabled %}monitor-banner--off{% endif %}">
+      {% if monitor_enabled %}
+        🛡️ Authentication events are reported to CyberSec IR as site
+        <code>{{ monitor_site_id }}</code>.
+      {% else %}
+        ⚠️ Event reporting is disabled. Set <code>CYBERSEC_API_KEY</code> in
+        <code>demo_website/.env</code> to connect this site to CyberSec IR.
+      {% endif %}
+    </div>
+
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+        <div class="flashes">
+          {% for category, message in messages %}
+            <p class="flash flash--{{ category }}">{{ message }}</p>
+          {% endfor %}
+        </div>
+      {% endif %}
+    {% endwith %}
+
+    {% block content %}{% endblock %}
+
+    <footer class="site-footer">
+      Demo application for the CyberSec IR project. Passwords are hashed locally and are
+      never sent to the monitoring backend.
+    </footer>
+  </div>
+</body>
+</html>

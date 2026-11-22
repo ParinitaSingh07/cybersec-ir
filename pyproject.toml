@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cybersec-ir-sdk"
+version = "0.1.0"
+description = "Python SDK that forwards website authentication events to a CyberSec IR backend"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+dependencies = ["requests>=2.31"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[tool.setuptools]
+packages = ["cybersec_ir"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

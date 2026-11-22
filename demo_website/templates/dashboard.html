@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Welcome, {{ session['username'] }}</h1>
+  <p class="muted">
+    This page represents the "protected" part of a normal website. Its login form is
+    instrumented with the <code>cybersec_ir</code> SDK, so both successful and failed
+    attempts are delivered to the central monitoring backend.
+  </p>
+
+  <div class="info-grid">
+    <div class="info-card">
+      <span class="info-card__label">Reporting</span>
+      <span class="info-card__value">{% if monitor_enabled %}Enabled{% else %}Disabled{% endif %}</span>
+    </div>
+    <div class="info-card">
+      <span class="info-card__label">Monitored site</span>
+      <span class="info-card__value"><code>{{ monitor_site_id }}</code></span>
+    </div>
+    <div class="info-card">
+      <span class="info-card__label">Your account</span>
+      <span class="info-card__value">{{ session['username'] }}</span>
+    </div>
+  </div>
+
+  <div class="callout">
+    <strong>Try the detection workflow:</strong>
+    sign out, then sign in with the same username and a wrong password five times within
+    a minute. Open the CyberSec IR dashboard afterwards to inspect the incident and its
+    evidence.
+  </div>
+</section>
+{% endblock %}
