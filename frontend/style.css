@@ -244,7 +244,7 @@ body {
 /* ---------- Charts Grid ---------- */
 .charts-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 0.75rem;
   margin-bottom: 1.5rem;
 }
@@ -653,6 +653,28 @@ body {
   background: rgba(59, 130, 246, 0.12);
   color: #93c5fd;
   border: 1px solid rgba(59, 130, 246, 0.25);
+}
+
+/* ---------- Threat category pills and stacked rule cell ---------- */
+.pill--risk-critical {
+  background: rgba(190, 18, 60, 0.22);
+  color: #fda4af;
+  border: 1px solid rgba(244, 63, 94, 0.45);
+  font-weight: 600;
+}
+
+.pill--category {
+  background: rgba(51, 65, 85, 0.35);
+  color: #94a3b8;
+  border: 1px solid rgba(51, 65, 85, 0.5);
+  font-size: 0.625rem;
+}
+
+.cell-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
 }
 
 /* ---------- Status line / disclaimer ---------- */

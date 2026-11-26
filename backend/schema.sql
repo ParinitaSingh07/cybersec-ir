@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS incidents (
     description   TEXT NOT NULL,
     source_ip     TEXT,
     username      TEXT,
+    category      TEXT NOT NULL DEFAULT 'credential_access',
+    mitre_technique TEXT NOT NULL DEFAULT '',
     evidence_json TEXT NOT NULL,
     status        TEXT NOT NULL DEFAULT 'open',
     dedup_key     TEXT NOT NULL,
@@ -48,3 +50,5 @@ CREATE INDEX IF NOT EXISTS idx_incidents_dedup
     ON incidents (dedup_key, created_at);
 CREATE INDEX IF NOT EXISTS idx_incidents_status
     ON incidents (status, severity);
+-- idx_incidents_category is created by db.init_db() after the migration, because
+-- an older database does not have the category column yet when this file runs.

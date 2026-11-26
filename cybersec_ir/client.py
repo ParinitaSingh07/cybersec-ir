@@ -32,6 +32,20 @@ LOGGER = logging.getLogger("cybersec_ir")
 FAILED_ALIASES = {"failed", "failure", "fail", "login_failed", "invalid"}
 SUCCESS_ALIASES = {"success", "succeeded", "successful", "login_success", "ok"}
 
+# Every event type the ingestion API accepts. Kept in sync with
+# backend.validation.ALLOWED_EVENT_TYPES; the server validates again.
+EVENT_TYPES = {
+    "login_failed",
+    "login_success",
+    "phishing_reported",
+    "malware_detected",
+    "file_activity",
+    "process_started",
+    "http_request",
+    "file_uploaded",
+    "data_transfer",
+}
+
 
 def _format_timestamp(value: datetime | str | None) -> str:
     if value is None:
@@ -132,6 +146,47 @@ class CyberSecMonitor:
             metadata=metadata,
         )
 
+    def report_event(
+        self,
+        event_type: str,
+        *,
+        source_ip: str,
+        username: str | None = None,
+        host: str | None = None,
+        timestamp: datetime | str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> EventResult:
+        """Report any supported security event.
+
+        ``source_ip`` is the address the integrating system observed (for
+        endpoint events this is the host's IP). ``host`` names the machine and
+        is stored in ``metadata`` so the detection rules can group by it.
+        """
+        if event_type not in EVENT_TYPES:
+            raise ValueError(
+                "event_type must be one of: " + ", ".join(sorted(EVENT_TYPES))
+            )
+        if not source_ip:
+            raise ValueError("source_ip is required (for example request.remote_addr)")
+
+        payload: dict[str, Any] = {
+            "event_type": event_type,
+            "source_ip": source_ip,
+            "timestamp": _format_timestamp(timestamp),
+        }
+        if username:
+            payload["username"] = username
+        if self.site_id:
+            payload["site_id"] = self.site_id
+
+        merged: dict[str, Any] = dict(metadata or {})
+        if host:
+            merged.setdefault("host", host)
+        if merged:
+            payload["metadata"] = merged
+
+        return self._post(payload)
+
     def log_event(
         self,
         event_type: str,
@@ -141,21 +196,208 @@ class CyberSecMonitor:
         timestamp: datetime | str | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> EventResult:
-        if event_type not in {"login_failed", "login_success"}:
-            raise ValueError("event_type must be 'login_failed' or 'login_success'")
+        """Backwards-compatible alias for :meth:`report_event`."""
+        return self.report_event(
+            event_type,
+            source_ip=source_ip,
+            username=username,
+            timestamp=timestamp,
+            metadata=metadata,
+        )
 
-        payload: dict[str, Any] = {
-            "event_type": event_type,
-            "username": username,
-            "source_ip": source_ip,
-            "timestamp": _format_timestamp(timestamp),
-        }
-        if self.site_id:
-            payload["site_id"] = self.site_id
-        if metadata:
-            payload["metadata"] = dict(metadata)
+    # -- threat-specific helpers -------------------------------------------
+    def log_phishing_report(
+        self,
+        sender_domain: str,
+        *,
+        source_ip: str,
+        url: str | None = None,
+        sender: str | None = None,
+        subject: str | None = None,
+        recipient: str | None = None,
+        timestamp: datetime | str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> EventResult:
+        """Report an email that a user or mail gateway flagged as phishing."""
+        details: dict[str, Any] = {"sender_domain": sender_domain}
+        if url:
+            details["url"] = url
+        if sender:
+            details["sender"] = sender
+        if subject:
+            details["subject"] = subject
+        details.update(metadata or {})
+        return self.report_event(
+            "phishing_reported",
+            source_ip=source_ip,
+            username=recipient,
+            timestamp=timestamp,
+            metadata=details,
+        )
 
-        return self._post(payload)
+    def log_malware_detection(
+        self,
+        signature: str,
+        *,
+        source_ip: str,
+        host: str | None = None,
+        path: str | None = None,
+        sha256: str | None = None,
+        action: str = "detected",
+        username: str | None = None,
+        timestamp: datetime | str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> EventResult:
+        """Report what an antivirus or EDR agent found on a host."""
+        details: dict[str, Any] = {"signature": signature, "action": action}
+        if path:
+            details["path"] = path
+        if sha256:
+            details["sha256"] = sha256
+        details.update(metadata or {})
+        return self.report_event(
+            "malware_detected",
+            source_ip=source_ip,
+            username=username,
+            host=host,
+            timestamp=timestamp,
+            metadata=details,
+        )
+
+    def log_file_activity(
+        self,
+        path: str,
+        action: str = "modified",
+        *,
+        source_ip: str,
+        host: str | None = None,
+        username: str | None = None,
+        timestamp: datetime | str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> EventResult:
+        """Report a file change observed by an endpoint agent.
+
+        ``action`` is one of ``created``, ``modified``, ``renamed``, ``deleted``
+        or ``read``.
+        """
+        details: dict[str, Any] = {"path": path, "action": action}
+        details.update(metadata or {})
+        return self.report_event(
+            "file_activity",
+            source_ip=source_ip,
+            username=username,
+            host=host,
+            timestamp=timestamp,
+            metadata=details,
+        )
+
+    def log_process_started(
+        self,
+        process: str,
+        *,
+        source_ip: str,
+        host: str | None = None,
+        command_line: str | None = None,
+        parent: str | None = None,
+        username: str | None = None,
+        timestamp: datetime | str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> EventResult:
+        """Report a process start (used for persistence and backup deletion)."""
+        details: dict[str, Any] = {"process": process}
+        if command_line:
+            details["command_line"] = command_line
+        if parent:
+            details["parent"] = parent
+        details.update(metadata or {})
+        return self.report_event(
+            "process_started",
+            source_ip=source_ip,
+            username=username,
+            host=host,
+            timestamp=timestamp,
+            metadata=details,
+        )
+
+    def log_http_request(
+        self,
+        path: str,
+        *,
+        source_ip: str,
+        host: str | None = None,
+        status: int | None = None,
+        method: str = "GET",
+        user_agent: str | None = None,
+        url: str | None = None,
+        username: str | None = None,
+        timestamp: datetime | str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> EventResult:
+        """Report a request seen by the web server or reverse proxy."""
+        details: dict[str, Any] = {"path": path, "method": method}
+        if status is not None:
+            details["status"] = status
+        if user_agent:
+            details["user_agent"] = user_agent
+        if url:
+            details["url"] = url
+        details.update(metadata or {})
+        return self.report_event(
+            "http_request",
+            source_ip=source_ip,
+            username=username,
+            host=host,
+            timestamp=timestamp,
+            metadata=details,
+        )
+
+    def log_file_upload(
+        self,
+        filename: str,
+        *,
+        source_ip: str,
+        host: str | None = None,
+        path: str | None = None,
+        username: str | None = None,
+        timestamp: datetime | str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> EventResult:
+        """Report a file accepted by an upload endpoint."""
+        details: dict[str, Any] = {"filename": filename}
+        if path:
+            details["path"] = path
+        details.update(metadata or {})
+        return self.report_event(
+            "file_uploaded",
+            source_ip=source_ip,
+            username=username,
+            host=host,
+            timestamp=timestamp,
+            metadata=details,
+        )
+
+    def log_data_transfer(
+        self,
+        destination: str,
+        bytes_out: int,
+        *,
+        source_ip: str,
+        host: str | None = None,
+        username: str | None = None,
+        timestamp: datetime | str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> EventResult:
+        """Report outbound traffic measured by a firewall or proxy."""
+        details: dict[str, Any] = {"destination": destination, "bytes_out": bytes_out}
+        details.update(metadata or {})
+        return self.report_event(
+            "data_transfer",
+            source_ip=source_ip,
+            username=username,
+            host=host,
+            timestamp=timestamp,
+            metadata=details,
+        )
 
     # -- transport ----------------------------------------------------------
     def _post(self, payload: dict[str, Any]) -> EventResult:

@@ -19,7 +19,7 @@
       <div class="header__top">
         <div>
           <h1 class="header__title">Incident Response Dashboard</h1>
-          <p class="header__subtitle">Event-driven monitoring for websites instrumented with the cybersec_ir SDK</p>
+          <p class="header__subtitle">Event-driven threat detection for websites, mail gateways and endpoint agents</p>
           <p class="system-status" id="system-status">⏳ Loading…</p>
           <p class="last-activity" id="last-activity">No authentication events received yet</p>
         </div>
@@ -56,7 +56,7 @@
         </div>
         <div class="stat-card__body">
           <span class="stat-card__value" id="stat-events-val">–</span>
-          <span class="stat-card__label">Auth Events</span>
+          <span class="stat-card__label">Security Events</span>
         </div>
       </div>
       <div class="stat-card" id="stat-incidents">
@@ -82,7 +82,7 @@
         </div>
         <div class="stat-card__body">
           <span class="stat-card__value" id="stat-high-val">–</span>
-          <span class="stat-card__label">High Severity</span>
+          <span class="stat-card__label">High &amp; Critical</span>
         </div>
       </div>
       <div class="stat-card" id="stat-open">
@@ -101,6 +101,10 @@
 
     <!-- ───────── Breakdowns ───────── -->
     <div class="charts-grid">
+      <div class="chart-card">
+        <h3 class="chart-card__title">Incidents by Threat Category</h3>
+        <div class="bars" id="bars-by-category"></div>
+      </div>
       <div class="chart-card">
         <h3 class="chart-card__title">Incidents by Detection Rule</h3>
         <div class="bars" id="bars-by-rule"></div>
@@ -136,9 +140,13 @@
           </select>
           <select class="filter-select" id="filter-severity" aria-label="Filter by severity">
             <option value="">All severities</option>
+            <option value="critical">Critical</option>
             <option value="high">High</option>
             <option value="medium">Medium</option>
             <option value="low">Low</option>
+          </select>
+          <select class="filter-select" id="filter-category" aria-label="Filter by threat category">
+            <option value="">All categories</option>
           </select>
           <select class="filter-select" id="filter-rule" aria-label="Filter by detection rule">
             <option value="">All rules</option>
@@ -150,6 +158,13 @@
             <option value="">All event types</option>
             <option value="login_failed">Failed logins</option>
             <option value="login_success">Successful logins</option>
+            <option value="phishing_reported">Phishing reports</option>
+            <option value="malware_detected">Malware detections</option>
+            <option value="file_activity">File activity</option>
+            <option value="process_started">Process starts</option>
+            <option value="http_request">HTTP requests</option>
+            <option value="file_uploaded">File uploads</option>
+            <option value="data_transfer">Data transfers</option>
           </select>
         </div>
       </div>
@@ -208,9 +223,10 @@
     <p class="status-line" id="status-line"></p>
 
     <p class="disclaimer">
-      Findings are derived from stored authentication events and describe <strong>suspicious
+      Findings are derived from stored security events (logins, phishing reports, endpoint file
+      and process telemetry, web requests and outbound transfers) and describe <strong>suspicious
       activity</strong>. They are indicators for an analyst to investigate, not proof that an
-      account was compromised.
+      account was compromised or that a host is fully infected.
     </p>
   </div>
 

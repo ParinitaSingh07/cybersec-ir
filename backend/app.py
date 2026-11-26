@@ -33,6 +33,7 @@ from backend.auth import (
     verify_basic_auth,
 )
 from backend.config import AppConfig, FRONTEND_DIR
+from backend.detection import CATEGORY_LABELS, EVENT_LABELS, RULE_CATALOG
 from backend.timeutils import format_ts, utcnow
 from backend.validation import (
     ALLOWED_EVENT_TYPES,
@@ -235,7 +236,29 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
     @app.get("/api/dashboard/overview")
     def dashboard_overview():  # type: ignore[no-untyped-def]
         site_id = request.args.get("site_id") or None
-        return jsonify(db.overview(app_config.database_path, site_id))
+        data = db.overview(app_config.database_path, site_id)
+        # The rule catalog lets the dashboard show labels, categories and
+        # ATT&CK techniques without duplicating them in JavaScript.
+        data["rule_catalog"] = [
+            {
+                "name": rule.name,
+                "label": rule.label,
+                "category": rule.category,
+                "category_label": rule.category_label,
+                "severity": rule.severity,
+                "mitre": rule.mitre,
+                "summary": rule.summary,
+            }
+            for rule in RULE_CATALOG.values()
+        ]
+        data["categories"] = [
+            {"name": name, "label": label}
+            for name, label in CATEGORY_LABELS.items()
+        ]
+        data["event_types"] = [
+            {"name": name, "label": label} for name, label in EVENT_LABELS.items()
+        ]
+        return jsonify(data)
 
     @app.get("/api/dashboard/incidents")
     def dashboard_incidents():  # type: ignore[no-untyped-def]
@@ -249,6 +272,13 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         if severity and severity not in db.SEVERITIES:
             return jsonify({"error": "invalid_severity", "message": "Unknown severity."}), 400
 
+        category = request.args.get("category") or None
+        if category and category not in CATEGORY_LABELS:
+            return (
+                jsonify({"error": "invalid_category", "message": "Unknown incident category."}),
+                400,
+            )
+
         limit = _int_arg("limit", 100, 1, 200)
         offset = _int_arg("offset", 0, 0, 100_000)
         items, total = db.list_incidents(
@@ -256,6 +286,7 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
             site_id=request.args.get("site_id") or None,
             status=status,
             severity=severity,
+            category=category,
             rule=request.args.get("rule") or None,
             limit=limit,
             offset=offset,

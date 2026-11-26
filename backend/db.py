@@ -22,7 +22,11 @@ from backend.timeutils import format_ts, utcnow
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 
 INCIDENT_STATUSES = ("open", "investigating", "resolved")
-SEVERITIES = ("high", "medium", "low")
+SEVERITIES = ("critical", "high", "medium", "low")
+
+# "High severity" on the dashboard means high or critical: a critical finding
+# must never be hidden from the headline number.
+HIGH_SEVERITY_CLAUSE = "severity IN ('high', 'critical')"
 SITE_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
 
 
@@ -47,7 +51,50 @@ def init_db(database_path: str) -> None:
     """Create the database file and tables if they do not exist yet."""
     with closing(connect(database_path)) as connection:
         connection.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        if _migrate(connection):
+            _backfill_incident_metadata(connection)
+        # Created here rather than in schema.sql: an older database only gains
+        # the category column during the migration above.
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_incidents_category "
+            "ON incidents (category, created_at)"
+        )
         connection.commit()
+
+
+def _migrate(connection: sqlite3.Connection) -> bool:
+    """Add columns introduced after the first release to an existing database.
+
+    ``ALTER TABLE ... ADD COLUMN`` has no ``IF NOT EXISTS`` in SQLite, so the
+    current columns are read first. Running this on every start is harmless.
+    Returns ``True`` when at least one column had to be added.
+    """
+    existing = {
+        row["name"] for row in connection.execute("PRAGMA table_info(incidents)")
+    }
+    additions = {
+        "category": "TEXT NOT NULL DEFAULT 'credential_access'",
+        "mitre_technique": "TEXT NOT NULL DEFAULT ''",
+    }
+    added = False
+    for column, definition in additions.items():
+        if column not in existing:
+            connection.execute(f"ALTER TABLE incidents ADD COLUMN {column} {definition}")
+            added = True
+    return added
+
+
+def _backfill_incident_metadata(connection: sqlite3.Connection) -> None:
+    """Fill category/ATT&CK for incidents created before those columns existed."""
+    # Imported here so db.py stays independent of the rule engine at import time.
+    from backend.detection import RULE_CATALOG
+
+    for rule in RULE_CATALOG.values():
+        connection.execute(
+            "UPDATE incidents SET category = ?, mitre_technique = ? "
+            "WHERE rule_name = ? AND (mitre_technique = '' OR category != ?)",
+            (rule.category, rule.mitre, rule.name, rule.category),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -153,27 +200,31 @@ def insert_event(
         return int(cursor.lastrowid)
 
 
-def fetch_failed_events(
+def fetch_events_by_types(
     database_path: str,
     site_id: str,
+    event_types: list[str],
     window_start_iso: str,
     window_end_iso: str,
     limit: int,
 ) -> list[dict[str, Any]]:
-    """Failed logins for one site inside ``[window_start, window_end]``."""
+    """Stored events of the requested types inside a site and time window."""
+    if not event_types:
+        return []
+    placeholders = ", ".join("?" for _ in event_types)
     with closing(connect(database_path)) as connection:
         rows = connection.execute(
-            """
-            SELECT id, site_id, event_type, username, source_ip, occurred_at
+            f"""
+            SELECT id, site_id, event_type, username, source_ip, occurred_at, metadata_json
             FROM events
             WHERE site_id = ?
-              AND event_type = 'login_failed'
+              AND event_type IN ({placeholders})
               AND occurred_at >= ?
               AND occurred_at <= ?
             ORDER BY occurred_at ASC, id ASC
             LIMIT ?
             """,
-            (site_id, window_start_iso, window_end_iso, limit),
+            (site_id, *event_types, window_start_iso, window_end_iso, limit),
         ).fetchall()
     return [dict(row) for row in rows]
 
@@ -213,6 +264,8 @@ def insert_incident(
     username: str | None,
     evidence: dict[str, Any],
     dedup_key: str,
+    category: str = "credential_access",
+    mitre_technique: str = "",
     created_at: datetime | None = None,
 ) -> dict[str, Any]:
     created = format_ts(created_at or utcnow())
@@ -221,8 +274,9 @@ def insert_incident(
             """
             INSERT INTO incidents
                 (site_id, rule_name, severity, title, description, source_ip, username,
-                 evidence_json, status, dedup_key, created_at, updated_at, resolved_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, NULL)
+                 category, mitre_technique, evidence_json, status, dedup_key,
+                 created_at, updated_at, resolved_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, NULL)
             """,
             (
                 site_id,
@@ -232,6 +286,8 @@ def insert_incident(
                 description,
                 source_ip,
                 username,
+                category,
+                mitre_technique,
                 json.dumps(evidence, sort_keys=True),
                 dedup_key,
                 created,
@@ -289,6 +345,7 @@ def list_incidents(
     status: str | None = None,
     severity: str | None = None,
     rule: str | None = None,
+    category: str | None = None,
     limit: int = 100,
     offset: int = 0,
 ) -> tuple[list[dict[str, Any]], int]:
@@ -303,6 +360,9 @@ def list_incidents(
     if severity:
         clauses.append("severity = ?")
         params.append(severity)
+    if category:
+        clauses.append("category = ?")
+        params.append(category)
     if rule:
         clauses.append("rule_name = ?")
         params.append(rule)
@@ -368,18 +428,21 @@ def overview(database_path: str, site_id: str | None = None) -> dict[str, Any]:
         total_incidents = scalar(f"SELECT COUNT(*) FROM incidents {where}") or 0
         high_severity = (
             scalar(
-                f"SELECT COUNT(*) FROM incidents {_where_with(where, 'severity = ?')}",
-                ("high",),
+                f"SELECT COUNT(*) FROM incidents {_where_with(where, HIGH_SEVERITY_CLAUSE)}"
             )
             or 0
         )
-        active_high_severity = (
+        critical_severity = (
             scalar(
-                f"SELECT COUNT(*) FROM incidents "
-                f"{_where_with(where, 'severity = ? AND status != ?')}",
-                ("high", "resolved"),
+                f"SELECT COUNT(*) FROM incidents {_where_with(where, 'severity = ?')}",
+                ("critical",),
             )
             or 0
+        )
+        active_clause = HIGH_SEVERITY_CLAUSE + " AND status != 'resolved'"
+        active_where = _where_with(where, active_clause)
+        active_high_severity = (
+            scalar(f"SELECT COUNT(*) FROM incidents {active_where}") or 0
         )
 
         status_rows = connection.execute(
@@ -404,6 +467,14 @@ def overview(database_path: str, site_id: str | None = None) -> dict[str, Any]:
                 params,
             ).fetchall()
         ]
+        by_category = [
+            dict(row)
+            for row in connection.execute(
+                f"SELECT category, COUNT(*) AS count FROM incidents {where} "
+                f"GROUP BY category ORDER BY count DESC, category ASC",
+                params,
+            ).fetchall()
+        ]
         events_by_type = [
             dict(row)
             for row in connection.execute(
@@ -423,6 +494,7 @@ def overview(database_path: str, site_id: str | None = None) -> dict[str, Any]:
             "total_events": total_events,
             "total_incidents": total_incidents,
             "high_severity": high_severity,
+            "critical_severity": critical_severity,
             "active_high_severity": active_high_severity,
             "open": status_counts.get("open", 0),
             "investigating": status_counts.get("investigating", 0),
@@ -432,6 +504,7 @@ def overview(database_path: str, site_id: str | None = None) -> dict[str, Any]:
         },
         "incidents_by_rule": by_rule,
         "incidents_by_severity": by_severity,
+        "incidents_by_category": by_category,
         "events_by_type": events_by_type,
         "sites": sites,
     }

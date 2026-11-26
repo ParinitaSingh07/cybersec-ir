@@ -5,13 +5,15 @@
    protected /api/dashboard/* routes. No API key or secret is
    present in this file: the browser authenticates with HTTP Basic
    auth, which the server prompts for on first load.
+
+   Rule labels, threat categories and event types are supplied by
+   /api/dashboard/overview, so the backend stays the single source
+   of truth for the rule catalog.
    ============================================================ */
 
-const RULE_LABELS = {
-  brute_force: "Brute Force",
-  password_spraying: "Password Spraying",
-  repeated_failures: "Repeated Login Failures",
-};
+const RULE_CATALOG = {};
+const CATEGORY_LABELS = {};
+const EVENT_TYPE_LABELS = {};
 
 const STATUS_LABELS = {
   open: "Open",
@@ -20,6 +22,7 @@ const STATUS_LABELS = {
 };
 
 const SEVERITY_LABELS = {
+  critical: "Critical",
   high: "High",
   medium: "Medium",
   low: "Low",
@@ -30,6 +33,7 @@ const state = {
   site: "",
   status: "",
   severity: "",
+  category: "",
   rule: "",
   eventType: "",
   autoRefresh: false,
@@ -60,11 +64,47 @@ function escapeHtml(value) {
   });
 }
 
+function ruleLabel(name) {
+  return (RULE_CATALOG[name] && RULE_CATALOG[name].label) || name;
+}
+
+function categoryLabel(name) {
+  if (CATEGORY_LABELS[name]) return CATEGORY_LABELS[name];
+  if (RULE_CATALOG[name] && RULE_CATALOG[name].category_label) {
+    return RULE_CATALOG[name].category_label;
+  }
+  return name || "—";
+}
+
+function eventTypeLabel(name) {
+  return EVENT_TYPE_LABELS[name] || name;
+}
+
+function humanizeKey(key) {
+  return String(key)
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (character) => character.toUpperCase());
+}
+
 function formatTimestamp(value) {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
   return date.toLocaleString();
+}
+
+function formatEvidenceValue(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  if (Array.isArray(value)) {
+    if (!value.length) return "—";
+    const shown = value
+      .slice(0, 8)
+      .map((item) => (item !== null && typeof item === "object" ? JSON.stringify(item) : String(item)));
+    return shown.join(", ") + (value.length > 8 ? `, … (+${value.length - 8} more)` : "");
+  }
+  if (typeof value === "object") return JSON.stringify(value);
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  return String(value);
 }
 
 function relativeTime(date) {
@@ -142,6 +182,7 @@ function showToast(message, type = "success") {
 }
 
 function severityClass(severity) {
+  if (severity === "critical") return "pill--risk-critical";
   if (severity === "high") return "pill--risk-high";
   if (severity === "medium") return "pill--risk-medium";
   return "pill--risk-low";
@@ -167,6 +208,7 @@ async function loadDashboard(options = {}) {
           ...siteParam,
           status: state.status,
           severity: state.severity,
+          category: state.category,
           rule: state.rule,
           limit: 100,
         })}`
@@ -190,6 +232,16 @@ async function loadDashboard(options = {}) {
       ? new Date(overview.stats.last_event_at)
       : null;
 
+    (overview.rule_catalog || []).forEach((rule) => {
+      RULE_CATALOG[rule.name] = rule;
+    });
+    (overview.categories || []).forEach((category) => {
+      CATEGORY_LABELS[category.name] = category.label;
+    });
+    (overview.event_types || []).forEach((type) => {
+      EVENT_TYPE_LABELS[type.name] = type.label;
+    });
+
     renderAll();
     setStatus(`Updated ${state.lastUpdated.toLocaleTimeString()}`);
   } catch (error) {
@@ -211,6 +263,7 @@ function renderAll() {
   renderStats();
   renderBreakdowns();
   renderSiteOptions();
+  renderCategoryOptions();
   renderRuleOptions();
   renderIncidents();
   renderEvents();
@@ -243,10 +296,10 @@ function renderStats() {
 function tick() {
   const node = el("last-activity");
   if (!state.lastEventAt) {
-    node.textContent = "No authentication events received yet";
+    node.textContent = "No security events received yet";
     return;
   }
-  node.textContent = `Last authentication event: ${relativeTime(state.lastEventAt)}`;
+  node.textContent = `Last security event: ${relativeTime(state.lastEventAt)}`;
 }
 
 /* ---------- Breakdown bars ---------- */
@@ -254,6 +307,28 @@ const RULE_COLORS = {
   brute_force: "red",
   password_spraying: "amber",
   repeated_failures: "blue",
+  credential_stuffing: "amber",
+  phishing_campaign: "red",
+  phishing_link_clicked: "amber",
+  phishing_credential_submission: "red",
+  ransomware_encryption_burst: "red",
+  ransomware_extension: "red",
+  ransomware_note: "amber",
+  shadow_copy_deletion: "red",
+  malware_outbreak: "red",
+  malware_persistence: "amber",
+  webshell_upload: "red",
+  web_scanning: "blue",
+  data_exfiltration: "amber",
+};
+
+const CATEGORY_COLORS = {
+  credential_access: "amber",
+  phishing: "red",
+  ransomware: "red",
+  malware: "red",
+  web_attack: "blue",
+  exfiltration: "amber",
 };
 
 function renderBars(container, rows) {
@@ -278,12 +353,22 @@ function renderBars(container, rows) {
 }
 
 function renderBreakdowns() {
-  // Both panels show the same numbers as the stat cards and filters, just as
-  // proportions, so the relative size of each rule/status is visible at a glance.
+  // Every panel shows the same numbers as the stat cards and filters, just as
+  // proportions, so the relative size of each category/rule/status is visible
+  // at a glance.
+  renderBars(
+    el("bars-by-category"),
+    (state.overview.incidents_by_category || []).map((row) => ({
+      label: categoryLabel(row.category),
+      count: row.count,
+      color: CATEGORY_COLORS[row.category] || "blue",
+    }))
+  );
+
   renderBars(
     el("bars-by-rule"),
     (state.overview.incidents_by_rule || []).map((row) => ({
-      label: RULE_LABELS[row.rule_name] || row.rule_name,
+      label: ruleLabel(row.rule_name),
       count: row.count,
       color: RULE_COLORS[row.rule_name] || "blue",
     }))
@@ -311,16 +396,33 @@ function renderSiteOptions() {
   select.innerHTML = options.join("");
 }
 
+function renderCategoryOptions() {
+  const select = el("filter-category");
+  const counts = {};
+  (state.overview.incidents_by_category || []).forEach((row) => {
+    counts[row.category] = row.count;
+  });
+  const options = [`<option value="">All categories</option>`];
+  Object.entries(CATEGORY_LABELS).forEach(([name, label]) => {
+    const selected = name === state.category ? " selected" : "";
+    options.push(
+      `<option value="${escapeHtml(name)}"${selected}>${escapeHtml(label)} (${counts[name] || 0})</option>`
+    );
+  });
+  select.innerHTML = options.join("");
+}
+
 function renderRuleOptions() {
   const select = el("filter-rule");
-  const rows = state.overview.incidents_by_rule || [];
+  const counts = {};
+  (state.overview.incidents_by_rule || []).forEach((row) => {
+    counts[row.rule_name] = row.count;
+  });
   const options = [`<option value="">All rules</option>`];
-  rows.forEach((row) => {
-    const selected = row.rule_name === state.rule ? " selected" : "";
+  Object.values(RULE_CATALOG).forEach((rule) => {
+    const selected = rule.name === state.rule ? " selected" : "";
     options.push(
-      `<option value="${escapeHtml(row.rule_name)}"${selected}>${escapeHtml(
-        RULE_LABELS[row.rule_name] || row.rule_name
-      )} (${row.count})</option>`
+      `<option value="${escapeHtml(rule.name)}"${selected}>${escapeHtml(rule.label)} (${counts[rule.name] || 0})</option>`
     );
   });
   select.innerHTML = options.join("");
@@ -363,15 +465,20 @@ function renderIncidents() {
         (evidence.usernames || []).join(", ") || incident.username || "—";
       const sourceIp =
         incident.source_ip || (evidence.source_ips || []).join(", ") || "—";
-      const ruleLabel = RULE_LABELS[incident.rule_name] || incident.rule_name;
+      const category = incident.category || (RULE_CATALOG[incident.rule_name] || {}).category;
 
       return `
         <tr>
           <td class="cell-id">#${incident.id}</td>
           <td>${escapeHtml(incident.site_id)}</td>
-          <td><span class="pill pill--threat" title="${escapeHtml(incident.rule_name)}">${escapeHtml(
-            ruleLabel
-          )}</span></td>
+          <td>
+            <div class="cell-stack">
+              <span class="pill pill--threat" title="${escapeHtml(incident.rule_name)}">${escapeHtml(
+                ruleLabel(incident.rule_name)
+              )}</span>
+              <span class="pill pill--category">${escapeHtml(categoryLabel(category))}</span>
+            </div>
+          </td>
           <td><span class="pill ${severityClass(incident.severity)}">${escapeHtml(
             SEVERITY_LABELS[incident.severity] || incident.severity
           )}</span></td>
@@ -388,21 +495,28 @@ function renderIncidents() {
 }
 
 /* ---------- Events table ---------- */
+function eventPillClass(eventType) {
+  if (eventType === "login_success") return "pill--resolved";
+  if (eventType === "http_request") return "pill--investigating";
+  return "pill--threat";
+}
+
 function renderEvents() {
   if (!state.events.length) {
-    eventBody.innerHTML = `<tr><td colspan="7" class="state-msg">No authentication events match these filters.</td></tr>`;
+    eventBody.innerHTML = `<tr><td colspan="7" class="state-msg">No security events match these filters.</td></tr>`;
     return;
   }
 
   eventBody.innerHTML = state.events
     .map((event) => {
-      const failed = event.event_type === "login_failed";
       return `
         <tr>
           <td class="cell-id">#${event.id}</td>
           <td>${escapeHtml(event.site_id)}</td>
-          <td><span class="pill ${failed ? "pill--threat" : "pill--resolved"}">${failed ? "Failed login" : "Successful login"}</span></td>
-          <td>${escapeHtml(event.username)}</td>
+          <td><span class="pill ${eventPillClass(event.event_type)}">${escapeHtml(
+            eventTypeLabel(event.event_type)
+          )}</span></td>
+          <td>${escapeHtml(event.username || "—")}</td>
           <td class="cell-ip">${escapeHtml(event.source_ip)}</td>
           <td>${escapeHtml(formatTimestamp(event.occurred_at))}</td>
           <td>${escapeHtml(formatTimestamp(event.received_at))}</td>
@@ -461,32 +575,47 @@ async function openEvidence(incidentId) {
 
 function renderEvidence(incident) {
   const evidence = incident.evidence || {};
+  const rule = RULE_CATALOG[incident.rule_name] || {};
+  const timeline = evidence.timeline || [];
   const usernames = evidence.usernames || [];
   const sourceIps = evidence.source_ips || [];
-  const timeline = evidence.timeline || [];
-  const timelineCaption =
-    evidence.failed_attempts > timeline.length
-      ? ` (showing the latest ${timeline.length} of ${evidence.failed_attempts})`
-      : "";
+  const category = incident.category || rule.category;
 
-  el("modal-title").textContent = `${
-    RULE_LABELS[incident.rule_name] || incident.rule_name
-  } — incident #${incident.id}`;
+  el("modal-title").textContent = `${ruleLabel(incident.rule_name)} — incident #${incident.id}`;
 
   const facts = [
     ["Site", incident.site_id],
+    ["Threat category", categoryLabel(category)],
+    ["MITRE ATT&CK", incident.mitre_technique || rule.mitre || "—"],
     ["Status", STATUS_LABELS[incident.status] || incident.status],
     ["Severity", SEVERITY_LABELS[incident.severity] || incident.severity],
     ["Source IP(s)", sourceIps.join(", ") || incident.source_ip || "—"],
     ["Account(s)", usernames.join(", ") || incident.username || "—"],
-    ["Window", evidence.window_seconds ? `${evidence.window_seconds} seconds` : "—"],
-    ["Threshold", evidence.threshold ?? "—"],
-    ["Failed attempts", evidence.failed_attempts ?? "—"],
-    ["First attempt", formatTimestamp(evidence.first_attempt_at)],
-    ["Last attempt", formatTimestamp(evidence.last_attempt_at)],
     ["Detected at", formatTimestamp(incident.created_at)],
     ["Resolved at", incident.resolved_at ? formatTimestamp(incident.resolved_at) : "—"],
   ];
+
+  // Every other evidence field is shown generically, so a new rule does not
+  // need a matching change in this file to be readable.
+  const handled = new Set([
+    "rule",
+    "rule_label",
+    "category",
+    "category_label",
+    "mitre_technique",
+    "timeline",
+    "event_ids",
+    "note",
+    "usernames",
+    "source_ips",
+  ]);
+  Object.entries(evidence).forEach(([key, value]) => {
+    if (handled.has(key)) return;
+    facts.push([
+      humanizeKey(key),
+      key.endsWith("_at") ? formatTimestamp(value) : formatEvidenceValue(value),
+    ]);
+  });
 
   const factsHtml = facts
     .map(
@@ -504,8 +633,10 @@ function renderEvidence(incident) {
         <tr>
           <td class="cell-id">#${row.event_id}</td>
           <td>${escapeHtml(formatTimestamp(row.timestamp))}</td>
-          <td>${escapeHtml(row.username)}</td>
-          <td class="cell-ip">${escapeHtml(row.source_ip)}</td>
+          <td>${escapeHtml(row.event_type ? eventTypeLabel(row.event_type) : "—")}</td>
+          <td>${escapeHtml(row.host || "—")}</td>
+          <td>${escapeHtml(row.username || "—")}</td>
+          <td class="cell-ip">${escapeHtml(row.source_ip || "—")}</td>
         </tr>`
     )
     .join("");
@@ -513,13 +644,13 @@ function renderEvidence(incident) {
   el("modal-body").innerHTML = `
     <p class="modal__description">${escapeHtml(incident.description)}</p>
     <div class="evidence-grid">${factsHtml}</div>
-    <h3 class="modal__section-title">Supporting events${escapeHtml(timelineCaption)}</h3>
+    <h3 class="modal__section-title">Supporting events</h3>
     <div class="table-scroll">
       <table class="timeline">
         <thead>
-          <tr><th>Event</th><th>Timestamp</th><th>Account</th><th>Source IP</th></tr>
+          <tr><th>Event</th><th>Timestamp</th><th>Type</th><th>Host</th><th>Account</th><th>Source IP</th></tr>
         </thead>
-        <tbody>${timelineRows || `<tr><td colspan="4">No timeline recorded.</td></tr>`}</tbody>
+        <tbody>${timelineRows || `<tr><td colspan="6">No timeline recorded.</td></tr>`}</tbody>
       </table>
     </div>
     <details class="raw-evidence">
@@ -571,6 +702,10 @@ el("filter-status").addEventListener("change", (event) => {
 });
 el("filter-severity").addEventListener("change", (event) => {
   state.severity = event.target.value;
+  loadDashboard();
+});
+el("filter-category").addEventListener("change", (event) => {
+  state.category = event.target.value;
   loadDashboard();
 });
 el("filter-rule").addEventListener("change", (event) => {
