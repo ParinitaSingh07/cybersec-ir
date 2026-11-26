@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.server
 import sqlite3
 import threading
 from types import SimpleNamespace
@@ -138,3 +139,55 @@ def test_demo_website_triggers_real_brute_force_incident(live_backend, tmp_path)
     with sqlite3.connect(live_backend.database_path) as connection:
         rows = connection.execute("SELECT metadata_json FROM events").fetchall()
     assert all("password" not in (row[0] or "").lower() for row in rows)
+
+
+def test_sdk_does_not_follow_redirects(live_backend):
+    # Spin up a tiny redirect shim on an ephemeral port that 302s to a
+    # different handler on the same shim. The shim records whether it ever
+    # received the API key on the redirected-to path.
+    import threading
+
+    leak_log: list[str] = []
+
+    class Shim(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            if self.path == "/start":
+                self.send_response(302)
+                self.send_header("Location", f"{self.server.server_address[0]}:{self.server.server_port}/leak")
+                self.end_headers()
+            elif self.path == "/leak":
+                leak_log.append(
+                    self.headers.get("X-API-Key", "") or "(missing)"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"event_id": 1}')
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, *args) -> None:
+            return
+
+    shim = http.server.HTTPServer(("127.0.0.1", 0), Shim)
+    thread = threading.Thread(target=shim.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monitor = CyberSecMonitor(
+            api_url=f"http://127.0.0.1:{shim.server_port}",
+            api_key="csir_secret_redirected",
+            site_id=live_backend.site_id,
+            timeout=2.0,
+            max_retries=0,
+        )
+        result = monitor.log_login(
+            username="john", status="failed", source_ip="192.0.2.15"
+        )
+        assert result.delivered is False
+        # The client must not have followed the redirect to /leak, so the
+        # API key must not have reached the redirected handler.
+        assert leak_log == [], f"SDK followed a redirect: {leak_log!r}"
+    finally:
+        shim.shutdown()
+        thread.join(timeout=5)

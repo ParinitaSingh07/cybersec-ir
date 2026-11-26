@@ -58,6 +58,63 @@ def test_wrong_dashboard_password_is_rejected(bundle):
     assert response.status_code == 401
 
 
+def test_malformed_basic_auth_header_is_rejected_not_500(bundle):
+    # A malformed Basic credential must yield 401, never a 500.
+    for header in ("Basic !!!", "Basic !!", "Basic ", "Basic YWJj=", "Basic invalid==="):
+        response = bundle.client.get(
+            "/api/dashboard/overview",
+            headers={"Authorization": header},
+        )
+        assert response.status_code == 401, f"unexpected status for {header!r}: {response.status_code}"
+
+
+def test_non_json_event_body_is_rejected_with_400(bundle):
+    # The ingestion endpoint must reject a non-JSON body as 400 (invalid_json),
+    # not let it fall through to a 500.
+    responses = []
+    responses.append(
+        bundle.client.post(
+            "/api/events",
+            data="not json",
+            content_type="text/plain",
+            headers={"X-API-Key": bundle.api_key},
+        )
+    )
+    responses.append(
+        bundle.client.post(
+            "/api/events",
+            data="",
+            content_type="application/json",
+            headers={"X-API-Key": bundle.api_key},
+        )
+    )
+    responses.append(
+        bundle.client.post(
+            "/api/events",
+            data="   ",
+            content_type="application/json",
+            headers={"X-API-Key": bundle.api_key},
+        )
+    )
+    assert all(response.status_code == 400 for response in responses)
+    assert all(
+        response.get_json()["error"] == "invalid_json" for response in responses
+    )
+    assert _events_total(bundle) == 0
+
+
+def test_malformed_json_event_body_is_rejected_with_400(bundle):
+    # JSON that parses but is not an object is rejected before storage.
+    response = bundle.client.post(
+        "/api/events",
+        data='[1, 2, 3]',
+        content_type="application/json",
+        headers={"X-API-Key": bundle.api_key},
+    )
+    assert response.status_code == 400
+    assert _events_total(bundle) == 0
+
+
 # ---------------------------------------------------------------------------
 # Event ingestion validation
 # ---------------------------------------------------------------------------

@@ -116,15 +116,40 @@ def scenario_phishing(monitor: CyberSecMonitor, ip: str) -> bool:
     return ok
 
 
+def _ensure_clean_scratchdir(workdir: Path, *, confirm_destroy: bool) -> None:
+    """Prepare a scratch directory for the ransomware demo.
+
+    The ransomware scenario creates real files only inside this directory, so the
+    only destructive operation is removing a previous run's files. That is
+    allowed only when the caller passes ``confirm_destroy=True``, which the CLI
+    exposes as ``--yes-destroy-scratch``. Otherwise the function raises with the
+    exact path that would have been deleted so the operator can decide.
+    """
+    if not workdir.exists():
+        workdir.mkdir(parents=True, exist_ok=True)
+        return
+
+    resolved = workdir.resolve()
+    if not confirm_destroy:
+        raise SystemExit(
+            f"Refusing to remove existing scratch directory: {resolved}\n"
+            "The ransomware scenario re-creates real files there. To re-run it and "
+            "replace the previous files, pass --yes-destroy-scratch.\n"
+            "To keep the existing files, pass a different --workdir.\n"
+        )
+    print(f"Removing previous scratch directory: {resolved}")
+    shutil.rmtree(resolved)
+    resolved.mkdir(parents=True)
+
+
 def scenario_ransomware(
-    monitor: CyberSecMonitor, ip: str, host: str, workdir: Path, files: int
+    monitor: CyberSecMonitor, ip: str, host: str, workdir: Path, files: int,
+    *, confirm_destroy: bool = False,
 ) -> bool:
-    print(f"Building a scratch directory with {files} files: {workdir}")
-    if workdir.exists():
-        shutil.rmtree(workdir)
-    workdir.mkdir(parents=True)
+    print(f"Preparing scratch directory with {files} files: {workdir}")
+    _ensure_clean_scratchdir(workdir, confirm_destroy=confirm_destroy)
     documents = workdir / "documents"
-    documents.mkdir()
+    documents.mkdir(exist_ok=True)
 
     created = []
     for index in range(files):
@@ -290,6 +315,11 @@ def main() -> int:
         default=str(PROJECT_ROOT / "artifacts" / "ransomware-demo"),
         help="Scratch directory for the ransomware scenario",
     )
+    parser.add_argument(
+        "--yes-destroy-scratch",
+        action="store_true",
+        help="Remove any existing files in --workdir before the ransomware scenario runs",
+    )
     args = parser.parse_args()
 
     monitor = CyberSecMonitor(
@@ -308,7 +338,12 @@ def main() -> int:
 
     def run_ransomware() -> bool:
         return scenario_ransomware(
-            monitor, args.source_ip, args.host, Path(args.workdir), args.files
+            monitor,
+            args.source_ip,
+            args.host,
+            Path(args.workdir),
+            args.files,
+            confirm_destroy=args.yes_destroy_scratch,
         )
 
     def run_malware() -> bool:

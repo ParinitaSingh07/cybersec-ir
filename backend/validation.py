@@ -11,6 +11,7 @@ stored without the facts its detection rule needs.
 from __future__ import annotations
 
 import ipaddress
+import math
 import re
 from datetime import datetime, timedelta
 from typing import Any
@@ -215,6 +216,8 @@ def _validate_type_metadata(event_type: str, metadata: dict[str, Any]) -> None:
             bytes_out = float(value)  # type: ignore[arg-type]
         except (TypeError, ValueError) as exc:
             raise ValidationError("metadata.bytes_out must be a number") from exc
+        if not math.isfinite(bytes_out):
+            raise ValidationError("metadata.bytes_out must be a finite number")
         if bytes_out < 0:
             raise ValidationError("metadata.bytes_out must not be negative")
         metadata["bytes_out"] = bytes_out

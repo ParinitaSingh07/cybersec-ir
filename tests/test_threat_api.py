@@ -168,6 +168,29 @@ def test_data_transfer_requires_a_numeric_size(bundle):
     assert response.status_code == 400
 
 
+def test_data_transfer_rejects_non_finite_sizes(bundle):
+    for value in ("inf", "-inf", "nan", "1e999", "Infinity", "NaN"):
+        response = post_threat(
+            bundle.client,
+            bundle.api_key,
+            event_type="data_transfer",
+            source_ip="10.50.0.2",
+            metadata={"destination": "198.51.100.200:443", "bytes_out": value},
+        )
+        assert response.status_code == 400, f"unexpected status for {value!r}: {response.status_code}"
+
+
+def test_data_transfer_accepts_finite_sizes(bundle):
+    response = post_threat(
+        bundle.client,
+        bundle.api_key,
+        event_type="data_transfer",
+        source_ip="10.50.0.2",
+        metadata={"destination": "198.51.100.200:443", "bytes_out": 1},
+    )
+    assert response.status_code == 201
+
+
 def test_exfiltration_incident_from_three_transfers(bundle):
     for _ in range(3):
         response = post_threat(

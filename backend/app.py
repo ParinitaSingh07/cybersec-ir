@@ -183,7 +183,12 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
         payload = request.get_json(silent=True)
         if payload is None:
             return (
-                jsonify({"error": "invalid_json", "message": "Request body must be valid JSON."}),
+                jsonify(
+                    {
+                        "error": "invalid_json",
+                        "message": "Request body must be valid JSON.",
+                    }
+                ),
                 400,
             )
 

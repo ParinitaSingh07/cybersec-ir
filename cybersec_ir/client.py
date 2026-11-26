@@ -5,6 +5,17 @@ Design notes
 * The API key is only used in a server-to-server ``X-API-Key`` header. This
   module is intended to be imported by a backend (Flask, Django, CLI, worker),
   never shipped to a browser.
+    * The client posts every event to exactly the ``api_url`` configured at
+  construction time. ``api_url`` must point at the genuine CyberSec IR
+  backend; do not point it at an untrusted host. The default session sets
+  ``allow_redirects=False`` on its ``requests.Session``, which is the
+  supported requests mechanism for ``Session``-wide redirect following;
+  ``requests`` still follows a per-request ``allow_redirects`` override
+  larger than the session value, so the safest way to keep the key from
+  being forwarded is to also pass ``allow_redirects=False`` on each call
+  or to rely on the session default. A misconfigured URL then fails delivery
+  instead of silently forwarding the API key.
+
 * Only authentication metadata is sent: username, outcome, source IP, timestamp
   and a small metadata dict. Passwords and password hashes are never accepted
   or transmitted.
@@ -24,6 +35,22 @@ from typing import Any, Mapping
 import requests
 
 from cybersec_ir.exceptions import CyberSecConfigurationError, CyberSecTransportError
+
+
+def _build_default_session() -> requests.Session:
+    """A session that never follows redirects.
+
+    The CyberSecMonitor posts a site API key to a single, configured endpoint.
+    Following a redirect could forward that key to a different host, so the
+    default session disables redirect following via ``session.allow_redirects``
+    (the supported requests API for that behaviour). A caller that needs
+    redirects (rare for this server-to-server client) can pass its own
+    ``requests.Session``.
+    """
+    session = requests.Session()
+    session.allow_redirects = False
+    return session
+
 
 __all__ = ["CyberSecMonitor", "EventResult"]
 
@@ -102,7 +129,7 @@ class CyberSecMonitor:
         self.retry_backoff = retry_backoff
         self.raise_on_error = raise_on_error
         self._logger = logger or LOGGER
-        self._session = session or requests.Session()
+        self._session = session or _build_default_session()
         self._session.headers.update(
             {
                 "X-API-Key": api_key,

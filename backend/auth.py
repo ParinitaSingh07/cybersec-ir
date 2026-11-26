@@ -1,4 +1,9 @@
-"""API-key authentication, dashboard HTTP Basic auth and rate limiting."""
+"""API-key authentication, dashboard HTTP Basic auth and rate limiting.
+
+The dashboard Basic-auth verifier treats any malformed ``Authorization`` header
+as a failed login (returns ``False``), so a malformed Basic header yields HTTP
+401 rather than a server error.
+"""
 
 from __future__ import annotations
 
